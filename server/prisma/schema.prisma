@@ -1,0 +1,180 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  ORGANIZER
+  SPONSOR
+  ADMIN
+}
+enum AccountStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+enum FestStatus {
+  DRAFT
+  PENDING_APPROVAL
+  PUBLISHED
+  REJECTED
+}
+enum ConnectionStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role            Role
+  college         String?
+  emailVerified   Boolean       @default(true)
+  accountStatus   AccountStatus @default(APPROVED)
+  rejectionReason String?
+  createdAt       DateTime      @default(now())
+  updatedAt    DateTime @updatedAt
+  organizer    OrganizerProfile?
+  sponsor      SponsorProfile?
+  followedFests FestFollower[]
+  fests        Fest[] @relation("FestOrganizer")
+  sentConnections     Connection[]      @relation("SponsorConnections")
+  receivedConnections Connection[]      @relation("OrganizerConnections")
+  notifications       Notification[]
+}
+
+model OrganizerProfile {
+  id              String        @id @default(cuid())
+  userId          String        @unique
+  committeeName   String?
+  phone           String?
+  description     String?
+  status          AccountStatus @default(PENDING)
+  rejectionReason String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @default(now()) @updatedAt
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+model SponsorProfile {
+  id                  String        @id @default(cuid())
+  userId              String        @unique
+  companyName         String?
+  logoUrl             String?
+  registeredOffice    String?
+  gstNumber           String?
+  website             String?
+  industry            String?
+  phone               String?
+  budgetRange         String?
+  preferredCategories String[]
+  description         String?
+  status              AccountStatus @default(PENDING)
+  rejectionReason String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @default(now()) @updatedAt
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+model Fest {
+  id               String     @id @default(cuid())
+  name             String
+  slug             String     @unique
+  college          String     @default("MNIT Jaipur")
+  affiliationType  String     @default("COLLEGE")
+  category         String?
+  venue            String?
+  expectedFootfall Int?
+  description      String     @db.Text
+  city             String     @default("Jaipur")
+  startDate        DateTime?
+  endDate          DateTime?
+  logoUrl          String?
+  posterUrl        String?
+  promoVideoUrl    String?
+  brochureUrl      String?
+  galleryUrls      String[]
+  sponsorshipTiers Json?
+  status           FestStatus @default(DRAFT)
+  rejectionReason  String?
+  organizerId      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  organizer User @relation("FestOrganizer", fields: [organizerId], references: [id], onDelete: Cascade)
+  events Event[]
+  announcements Announcement[]
+  followers FestFollower[]
+  connections Connection[]
+  @@index([status, startDate])
+}
+model Event {
+  id String @id @default(cuid())
+  festId String
+  name String
+  description String? @db.Text
+  category String?
+  venue String?
+  startsAt DateTime?
+  performers String[]
+  passInfo String?
+  fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+}
+model Announcement {
+  id String @id @default(cuid())
+  festId String
+  title String
+  body String @db.Text
+  createdAt DateTime @default(now())
+  fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
+}
+model FestFollower {
+  userId String
+  festId String
+  createdAt DateTime @default(now())
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
+  @@id([userId, festId])
+}
+model Connection {
+  id String @id @default(cuid())
+  festId String
+  sponsorId String
+  organizerId String
+  message String? @db.Text
+  status ConnectionStatus @default(PENDING)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
+  sponsor User @relation("SponsorConnections", fields: [sponsorId], references: [id], onDelete: Cascade)
+  organizer User @relation("OrganizerConnections", fields: [organizerId], references: [id], onDelete: Cascade)
+  @@unique([festId, sponsorId])
+  @@index([organizerId, status])
+}
+
+model EmailOtp {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  body      String   @db.Text
+  type      String   @default("INFO")
+  read      Boolean  @default(false)
+  link      String?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([userId, read, createdAt])
+}
