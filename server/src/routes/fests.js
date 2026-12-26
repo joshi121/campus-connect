@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireOrganizer } from '../middleware/auth.js';
 import { notifyAdmins, notifyUser } from '../lib/notify.js';
+import { getCache, setCache, delCachePrefix } from '../lib/cache.js';
 
 const router = Router();
 const slugify = (s) =>
@@ -24,6 +25,10 @@ function cleanTiers(tiers) {
 
 router.get('/', async (req, res) => {
   const { q } = req.query;
+  const cacheKey = `fests:list:${(q || '').trim().toLowerCase()}`;
+  const cached = getCache(cacheKey);
+  if (cached) return res.json(cached);
+
   const fests = await prisma.fest.findMany({
     where: {
       status: 'PUBLISHED',
@@ -45,11 +50,16 @@ router.get('/', async (req, res) => {
     },
     orderBy: { createdAt: 'desc' },
   });
-  res.json({ fests });
+  const payload = { fests };
+  setCache(cacheKey, payload, 60_000);
+  res.json(payload);
 });
 
 router.get('/upcoming', async (_req, res) => {
   try {
+    const cached = getCache('fests:upcoming');
+    if (cached) return res.json(cached);
+
     const startOfToday = new Date();
     startOfToday.setHours(0, 0, 0, 0);
     const in30Days = new Date(startOfToday.getTime() + 30 * 24 * 60 * 60 * 1000);
@@ -78,7 +88,9 @@ router.get('/upcoming', async (_req, res) => {
       }),
     ]);
 
-    res.json({ fests, events });
+    const payload = { fests, events };
+    setCache('fests:upcoming', payload, 60_000);
+    res.json(payload);
   } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Could not load upcoming fests.' });
@@ -259,6 +271,7 @@ router.patch('/:id', requireAuth, requireOrganizer, async (req, res) => {
   }
 
   const fest = await prisma.fest.update({ where: { id: current.id }, data });
+  delCachePrefix('fests:');
   if (req.body.status === 'PENDING_APPROVAL') {
     await notifyAdmins({
       title: `Fest submitted for review: ${fest.name}`,
@@ -276,6 +289,7 @@ router.delete('/:id', requireAuth, requireOrganizer, async (req, res) => {
     return res.status(404).json({ message: 'Fest not found.' });
   }
   await prisma.fest.delete({ where: { id: current.id } });
+  delCachePrefix('fests:');
   res.json({ deleted: true, id: current.id });
 });
 

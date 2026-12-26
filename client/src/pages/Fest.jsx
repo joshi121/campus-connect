@@ -31,6 +31,14 @@ export default function Fest() {
       .catch((e) => setError(e.response?.data?.message || e.message || 'Fest not found.'));
   }, [slug]);
 
+  useEffect(() => {
+    if (!fest) return;
+    document.title = `${fest.name} (${fest.college}) — CampusConnect`;
+    return () => {
+      document.title = 'CampusConnect — Discover College Fests & Sponsor Campus Events in India';
+    };
+  }, [fest]);
+
   const canSponsor =
     user?.sponsor?.status === 'APPROVED' ||
     (user?.role === 'SPONSOR' && user?.accountStatus === 'APPROVED');

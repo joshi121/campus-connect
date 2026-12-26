@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, invalidateUserCache } from '../middleware/auth.js';
 import { notifyAdmins, notifyUser } from '../lib/notify.js';
 
 const router = Router();
@@ -58,6 +58,7 @@ router.post('/organizer', async (req, res) => {
       }),
     ]);
 
+    invalidateUserCache(req.user.id);
     res.status(201).json({ organizer });
   } catch (e) {
     console.error(e);
@@ -142,6 +143,7 @@ router.post('/sponsor', async (req, res) => {
       }),
     ]);
 
+    invalidateUserCache(req.user.id);
     res.status(201).json({ sponsor });
   } catch (e) {
     console.error(e);

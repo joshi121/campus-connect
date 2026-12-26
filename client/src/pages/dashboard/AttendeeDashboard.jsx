@@ -2,17 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Bell, Check, Search } from 'lucide-react';
 import { api } from '../../api';
+import { readLocalCache, writeLocalCache } from '../../lib/cache';
 import FestCard from '../../components/FestCard';
 import SponsorPitchModal from '../../components/SponsorPitchModal';
 
 export default function AttendeeDashboard({ user }) {
+  const initialAll = readLocalCache('fests:list:');
+  const initialFollowed = readLocalCache('fests:following');
   const [tab, setTab] = useState('EXPLORE'); // 'EXPLORE' | 'SAVED' | 'UPDATES'
   const [q, setQ] = useState('');
-  const [allFests, setAllFests] = useState([]);
-  const [followed, setFollowed] = useState([]);
+  const [allFests, setAllFests] = useState(initialAll || []);
+  const [followed, setFollowed] = useState(initialFollowed || []);
   const [connections, setConnections] = useState([]);
   const [pitchFest, setPitchFest] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialAll);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -23,7 +26,9 @@ export default function AttendeeDashboard({ user }) {
   async function loadSaved() {
     try {
       const r = await api.get('/fests/following');
-      setFollowed(r.data.fests || []);
+      const saved = r.data.fests || [];
+      setFollowed(saved);
+      writeLocalCache('fests:following', saved);
       if (canSponsor) {
         const c = await api.get('/connections?as=sponsor');
         setConnections(c.data.connections || []);
@@ -38,14 +43,26 @@ export default function AttendeeDashboard({ user }) {
   }, [canSponsor]);
 
   useEffect(() => {
+    const key = `fests:list:${q.trim().toLowerCase()}`;
+    const cached = readLocalCache(key);
+    if (cached) {
+      setAllFests(cached);
+      setLoading(false);
+    }
     const t = setTimeout(() => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       api
         .get('/fests', { params: { q } })
-        .then((r) => setAllFests(r.data.fests || []))
-        .catch(() => setAllFests([]))
+        .then((r) => {
+          const list = r.data.fests || [];
+          setAllFests(list);
+          writeLocalCache(key, list);
+        })
+        .catch(() => {
+          if (!cached) setAllFests([]);
+        })
         .finally(() => setLoading(false));
-    }, 220);
+    }, 180);
     return () => clearTimeout(t);
   }, [q]);
 

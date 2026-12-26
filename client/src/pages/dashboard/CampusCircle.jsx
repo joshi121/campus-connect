@@ -1,21 +1,35 @@
 import React, { useEffect, useState } from 'react';
 import { Search, Users } from 'lucide-react';
 import { api } from '../../api';
+import { readLocalCache, writeLocalCache } from '../../lib/cache';
 
 export default function CampusCircle() {
   const [q, setQ] = useState('');
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initialUsers = readLocalCache('users:list:');
+  const [users, setUsers] = useState(initialUsers || []);
+  const [loading, setLoading] = useState(!initialUsers);
 
   useEffect(() => {
+    const key = `users:list:${q.trim().toLowerCase()}`;
+    const cached = readLocalCache(key);
+    if (cached) {
+      setUsers(cached);
+      setLoading(false);
+    }
     const t = setTimeout(() => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       api
         .get('/users', { params: { q } })
-        .then((r) => setUsers(r.data.users || []))
-        .catch(() => setUsers([]))
+        .then((r) => {
+          const list = r.data.users || [];
+          setUsers(list);
+          writeLocalCache(key, list);
+        })
+        .catch(() => {
+          if (!cached) setUsers([]);
+        })
         .finally(() => setLoading(false));
-    }, 250);
+    }, 180);
     return () => clearTimeout(t);
   }, [q]);
 

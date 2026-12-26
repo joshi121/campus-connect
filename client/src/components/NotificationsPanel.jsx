@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { api } from '../api';
+import { readLocalCache, writeLocalCache } from '../lib/cache';
 
 export default function NotificationsPanel({ fullPage = false, onUnreadChange }) {
-  const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const cached = readLocalCache('notifications:me', 2 * 60 * 1000);
+  const [notifications, setNotifications] = useState(cached?.notifications || []);
+  const [unreadCount, setUnreadCount] = useState(cached?.unreadCount || 0);
   const [open, setOpen] = useState(fullPage);
 
   async function load() {
@@ -14,6 +16,7 @@ export default function NotificationsPanel({ fullPage = false, onUnreadChange })
       const count = r.data.unreadCount || 0;
       setNotifications(list);
       setUnreadCount(count);
+      writeLocalCache('notifications:me', { notifications: list, unreadCount: count });
       onUnreadChange?.(count);
     } catch {
       // ignore silently

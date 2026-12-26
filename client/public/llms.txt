@@ -1,0 +1,14 @@
+# CampusConnect
+
+> CampusConnect is a college fest discovery and sponsorship marketplace connecting students, verified fest organizers, and brand/stall sponsors across India (launching from MNIT Jaipur).
+
+## Core Capabilities
+- **Students & Attendees:** Discover upcoming college fests, save fests, view event schedules, and receive live organizer announcements.
+- **Fest Organizers:** Register college-affiliated or independent events with expected footfall, sponsorship tiers (Title, Main, Co-Title, Stall/Booth) and ask prices, plus credibility proof (past event photos, promo videos, and PDF brochures).
+- **Brand & Stall Sponsors:** Register with company details, optional GST verification, and custom sponsorship budgets (starting at ₹3,000+), browse verified fests, and send sponsorship pitches directly to organizers.
+- **Verification:** Organizers, Sponsors, and Fests are reviewed and approved by platform admins before going live.
+
+## Key Pages
+- Home: https://campus-connect-6br.pages.dev/
+- Explore Fests: https://campus-connect-6br.pages.dev/explore
+- Sign Up: https://campus-connect-6br.pages.dev/signup

@@ -1,10 +1,14 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
+import { getCache, setCache } from '../lib/cache.js';
 
 const router = Router();
 
 router.get('/', async (_req, res) => {
   try {
+    const cached = getCache('sponsors:approved');
+    if (cached) return res.json(cached);
+
     const sponsors = await prisma.sponsorProfile.findMany({
       where: { status: 'APPROVED' },
       select: {
@@ -24,12 +28,14 @@ router.get('/', async (_req, res) => {
       orderBy: { updatedAt: 'desc' },
     });
 
-    res.json({
+    const payload = {
       sponsors: sponsors.map((s) => ({
         ...s,
         gstVerified: Boolean(s.gstNumber),
       })),
-    });
+    };
+    setCache('sponsors:approved', payload, 60_000);
+    res.json(payload);
   } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Could not load verified sponsors.' });

@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma.js';
-import { requireAuth, allowRoles } from '../middleware/auth.js';
+import { requireAuth, allowRoles, invalidateUserCache } from '../middleware/auth.js';
 import { notifyUser } from '../lib/notify.js';
+import { delCache, delCachePrefix } from '../lib/cache.js';
 
 const router = Router();
 router.use(requireAuth, allowRoles('ADMIN'));
@@ -171,6 +172,8 @@ router.patch('/requests/:type/:id', async (req, res) => {
     }
 
     const label = type === 'ORGANIZER' ? 'Organizer' : 'Sponsor';
+    invalidateUserCache(updated.userId);
+    if (type === 'SPONSOR') delCache('sponsors:approved');
     await notifyUser(updated.userId, {
       title: status === 'APPROVED' ? `${label} account approved` : `${label} request not approved`,
       body:
@@ -225,6 +228,7 @@ router.patch('/fests/:id', async (req, res) => {
       where: { id: existing.id },
       data: { status, rejectionReason },
     });
+    delCachePrefix('fests:');
 
     await notifyUser(existing.organizerId, {
       title: status === 'PUBLISHED' ? `Fest approved: ${fest.name}` : `Fest not approved: ${fest.name}`,
@@ -248,6 +252,7 @@ router.delete('/fests/:id', async (req, res) => {
     const existing = await prisma.fest.findUnique({ where: { id: req.params.id } });
     if (!existing) return res.status(404).json({ message: 'Fest not found.' });
     await prisma.fest.delete({ where: { id: existing.id } });
+    delCachePrefix('fests:');
     res.json({ deleted: true, id: existing.id });
   } catch (e) {
     console.error(e);
@@ -318,6 +323,8 @@ router.delete('/sponsors/:id', async (req, res) => {
         data: { role: 'USER' },
       });
     }
+    invalidateUserCache(existing.userId);
+    delCache('sponsors:approved');
 
     res.json({ deleted: true, id: existing.id });
   } catch (e) {
@@ -460,6 +467,9 @@ router.delete('/users/:id', async (req, res) => {
       return res.status(404).json({ message: 'User not found.' });
     }
     await prisma.user.delete({ where: { id: target.id } });
+    invalidateUserCache(target.id);
+    delCachePrefix('fests:');
+    delCache('sponsors:approved');
     res.json({ deleted: true, id: target.id });
   } catch (e) {
     console.error(e);

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, CalendarDays, Flame, MapPin } from 'lucide-react';
 import { api } from '../../api';
+import { readLocalCache, writeLocalCache } from '../../lib/cache';
 
 function countdownLabel(dateStr) {
   if (!dateStr) return 'Soon';
@@ -16,20 +17,25 @@ function countdownLabel(dateStr) {
 }
 
 export default function UpcomingFests() {
-  const [fests, setFests] = useState([]);
-  const [events, setEvents] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const initial = readLocalCache('fests:upcoming');
+  const [fests, setFests] = useState(initial?.fests || []);
+  const [events, setEvents] = useState(initial?.events || []);
+  const [loading, setLoading] = useState(!initial);
 
   useEffect(() => {
     api
       .get('/fests/upcoming')
       .then((r) => {
-        setFests(r.data.fests || []);
-        setEvents(r.data.events || []);
+        const data = { fests: r.data.fests || [], events: r.data.events || [] };
+        setFests(data.fests);
+        setEvents(data.events);
+        writeLocalCache('fests:upcoming', data);
       })
       .catch(() => {
-        setFests([]);
-        setEvents([]);
+        if (!initial) {
+          setFests([]);
+          setEvents([]);
+        }
       })
       .finally(() => setLoading(false));
   }, []);

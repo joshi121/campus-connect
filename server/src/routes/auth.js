@@ -126,7 +126,7 @@ router.post('/signup', async (req, res) => {
       data: {
         name: name.trim(),
         email: normalized,
-        passwordHash: await bcrypt.hash(password, 12),
+        passwordHash: await bcrypt.hash(password, 10),
         role,
         college: college || 'MNIT Jaipur',
         emailVerified: true,

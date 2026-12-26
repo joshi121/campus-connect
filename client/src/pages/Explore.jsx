@@ -2,28 +2,42 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Check, Search } from 'lucide-react';
 import { api } from '../api';
+import { readLocalCache, writeLocalCache } from '../lib/cache';
 import { useAuth } from '../context/AuthContext';
 import FestCard from '../components/FestCard';
 import SponsorPitchModal from '../components/SponsorPitchModal';
 
 export default function Explore() {
   const { user } = useAuth();
+  const initialFests = readLocalCache('fests:list:');
   const [q, setQ] = useState('');
-  const [fests, setFests] = useState([]);
+  const [fests, setFests] = useState(initialFests || []);
   const [connections, setConnections] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!initialFests);
   const [pitchFest, setPitchFest] = useState(null);
   const [notice, setNotice] = useState('');
 
   useEffect(() => {
+    const key = `fests:list:${q.trim().toLowerCase()}`;
+    const cached = readLocalCache(key);
+    if (cached) {
+      setFests(cached);
+      setLoading(false);
+    }
     const t = setTimeout(() => {
-      setLoading(true);
+      if (!cached) setLoading(true);
       api
         .get('/fests', { params: { q } })
-        .then((r) => setFests(r.data.fests || []))
-        .catch(() => setFests([]))
+        .then((r) => {
+          const list = r.data.fests || [];
+          setFests(list);
+          writeLocalCache(key, list);
+        })
+        .catch(() => {
+          if (!cached) setFests([]);
+        })
         .finally(() => setLoading(false));
-    }, 250);
+    }, 180);
     return () => clearTimeout(t);
   }, [q]);
 
