@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../context/AuthContext';
+import { fetchWithCache } from '../lib/cache';
 import NotificationsPanel from '../components/NotificationsPanel';
 import AttendeeDashboard from './dashboard/AttendeeDashboard';
 import OrganizerDashboard from './dashboard/OrganizerDashboard';
@@ -43,11 +44,29 @@ export default function Dashboard() {
 
   useEffect(() => {
     if (!user) return;
-    api
-      .get('/notifications')
-      .then((r) => setUnreadCount(r.data.unreadCount || 0))
+    fetchWithCache('notifications:me', async () => {
+      const r = await api.get('/notifications');
+      return {
+        notifications: r.data.notifications || [],
+        unreadCount: r.data.unreadCount || 0,
+      };
+    })
+      .then((d) => setUnreadCount(d.unreadCount || 0))
       .catch(() => {});
-  }, [user?.id, section]);
+
+    // Quietly prefetch common tabs into 5-min RAM + localStorage cache
+    fetchWithCache('fests:upcoming', async () => {
+      const r = await api.get('/fests/upcoming');
+      return { fests: r.data.fests || [], events: r.data.events || [] };
+    }).catch(() => {});
+
+    if (!isAdmin) {
+      fetchWithCache('users:list:', async () => {
+        const r = await api.get('/users', { params: { q: '' } });
+        return r.data.users || [];
+      }).catch(() => {});
+    }
+  }, [user?.id, isAdmin]);
 
   if (!user) {
     return <div className="dashboard-wrap">Loading dashboard...</div>;

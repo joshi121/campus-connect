@@ -1,23 +1,26 @@
 import React, { useEffect, useState } from 'react';
 import { Bell, CheckCheck } from 'lucide-react';
 import { api } from '../api';
-import { readLocalCache, writeLocalCache } from '../lib/cache';
+import { fetchWithCache, readLocalCache, writeLocalCache } from '../lib/cache';
 
 export default function NotificationsPanel({ fullPage = false, onUnreadChange }) {
-  const cached = readLocalCache('notifications:me', 2 * 60 * 1000);
+  const cached = readLocalCache('notifications:me');
   const [notifications, setNotifications] = useState(cached?.notifications || []);
   const [unreadCount, setUnreadCount] = useState(cached?.unreadCount || 0);
   const [open, setOpen] = useState(fullPage);
 
   async function load() {
     try {
-      const r = await api.get('/notifications');
-      const list = r.data.notifications || [];
-      const count = r.data.unreadCount || 0;
-      setNotifications(list);
-      setUnreadCount(count);
-      writeLocalCache('notifications:me', { notifications: list, unreadCount: count });
-      onUnreadChange?.(count);
+      const data = await fetchWithCache('notifications:me', async () => {
+        const r = await api.get('/notifications');
+        return {
+          notifications: r.data.notifications || [],
+          unreadCount: r.data.unreadCount || 0,
+        };
+      });
+      setNotifications(data.notifications);
+      setUnreadCount(data.unreadCount);
+      onUnreadChange?.(data.unreadCount);
     } catch {
       // ignore silently
     }
@@ -30,13 +33,15 @@ export default function NotificationsPanel({ fullPage = false, onUnreadChange })
   async function markRead(id) {
     try {
       await api.patch(`/notifications/${id}/read`);
-      setNotifications((prev) =>
-        prev.map((n) => (n.id === id ? { ...n, read: true } : n))
-      );
-      setUnreadCount((c) => {
-        const next = Math.max(0, c - 1);
-        onUnreadChange?.(next);
-        return next;
+      setNotifications((prev) => {
+        const nextList = prev.map((n) => (n.id === id ? { ...n, read: true } : n));
+        setUnreadCount((c) => {
+          const next = Math.max(0, c - 1);
+          writeLocalCache('notifications:me', { notifications: nextList, unreadCount: next });
+          onUnreadChange?.(next);
+          return next;
+        });
+        return nextList;
       });
     } catch {
       // ignore
@@ -46,7 +51,11 @@ export default function NotificationsPanel({ fullPage = false, onUnreadChange })
   async function markAllRead() {
     try {
       await api.patch('/notifications/read-all');
-      setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
+      setNotifications((prev) => {
+        const nextList = prev.map((n) => ({ ...n, read: true }));
+        writeLocalCache('notifications:me', { notifications: nextList, unreadCount: 0 });
+        return nextList;
+      });
       setUnreadCount(0);
       onUnreadChange?.(0);
     } catch {

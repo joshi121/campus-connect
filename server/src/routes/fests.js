@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireOrganizer } from '../middleware/auth.js';
 import { notifyAdmins, notifyUser } from '../lib/notify.js';
-import { getCache, setCache, delCachePrefix } from '../lib/cache.js';
+import { getCache, setCache, delCache, delCachePrefix } from '../lib/cache.js';
 
 const router = Router();
 const slugify = (s) =>
@@ -107,6 +107,10 @@ router.get('/mine', requireAuth, requireOrganizer, async (req, res) => {
 });
 
 router.get('/following', requireAuth, async (req, res) => {
+  const key = `fests:following:${req.user.id}`;
+  const cached = getCache(key);
+  if (cached) return res.json(cached);
+
   const rows = await prisma.festFollower.findMany({
     where: { userId: req.user.id, fest: { status: 'PUBLISHED' } },
     include: {
@@ -120,7 +124,9 @@ router.get('/following', requireAuth, async (req, res) => {
     },
     orderBy: { createdAt: 'desc' },
   });
-  res.json({ fests: rows.map((r) => r.fest) });
+  const payload = { fests: rows.map((r) => r.fest) };
+  setCache(key, payload, 30_000);
+  res.json(payload);
 });
 
 router.post('/', requireAuth, requireOrganizer, async (req, res) => {
@@ -347,6 +353,8 @@ router.post('/:id/announcements', requireAuth, requireOrganizer, async (req, res
 router.post('/:id/follow', requireAuth, async (req, res) => {
   try {
     await prisma.festFollower.create({ data: { festId: req.params.id, userId: req.user.id } });
+    delCache(`fests:following:${req.user.id}`);
+    delCachePrefix('fests:');
     res.json({ following: true });
   } catch {
     res.status(409).json({ message: 'You already follow this fest.' });
@@ -357,6 +365,8 @@ router.delete('/:id/follow', requireAuth, async (req, res) => {
   await prisma.festFollower.deleteMany({
     where: { festId: req.params.id, userId: req.user.id },
   });
+  delCache(`fests:following:${req.user.id}`);
+  delCachePrefix('fests:');
   res.json({ following: false });
 });
 

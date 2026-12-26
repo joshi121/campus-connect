@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Check, Search } from 'lucide-react';
 import { api } from '../api';
-import { readLocalCache, writeLocalCache } from '../lib/cache';
+import { fetchWithCache, invalidateLocalCachePrefix, readLocalCache } from '../lib/cache';
 import { useAuth } from '../context/AuthContext';
 import FestCard from '../components/FestCard';
 import SponsorPitchModal from '../components/SponsorPitchModal';
@@ -23,19 +23,16 @@ export default function Explore() {
     if (cached) {
       setFests(cached);
       setLoading(false);
+      return undefined;
     }
     const t = setTimeout(() => {
-      if (!cached) setLoading(true);
-      api
-        .get('/fests', { params: { q } })
-        .then((r) => {
-          const list = r.data.fests || [];
-          setFests(list);
-          writeLocalCache(key, list);
-        })
-        .catch(() => {
-          if (!cached) setFests([]);
-        })
+      setLoading(true);
+      fetchWithCache(key, async () => {
+        const r = await api.get('/fests', { params: { q } });
+        return r.data.fests || [];
+      })
+        .then((list) => setFests(list))
+        .catch(() => setFests([]))
         .finally(() => setLoading(false));
     }, 180);
     return () => clearTimeout(t);
@@ -69,6 +66,7 @@ export default function Explore() {
     }
     try {
       await api.delete(`/admin/fests/${fest.id}`);
+      invalidateLocalCachePrefix('fests:');
       setFests((prev) => prev.filter((item) => item.id !== fest.id));
       setNotice(`Deleted fest "${fest.name}" (organizer account unchanged).`);
     } catch (e) {

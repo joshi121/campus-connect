@@ -2,6 +2,7 @@ import 'dotenv/config';
 import path from 'path';
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
@@ -16,6 +17,7 @@ import sponsorRoutes from './routes/sponsors.js';
 import userRoutes from './routes/users.js';
 
 const app = express();
+app.use(compression());
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 
 const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')

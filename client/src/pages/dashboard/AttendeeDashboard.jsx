@@ -2,7 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpRight, Bell, Check, Search } from 'lucide-react';
 import { api } from '../../api';
-import { readLocalCache, writeLocalCache } from '../../lib/cache';
+import {
+  fetchWithCache,
+  invalidateLocalCache,
+  readLocalCache,
+  writeLocalCache,
+} from '../../lib/cache';
 import FestCard from '../../components/FestCard';
 import SponsorPitchModal from '../../components/SponsorPitchModal';
 
@@ -23,15 +28,20 @@ export default function AttendeeDashboard({ user }) {
     user?.sponsor?.status === 'APPROVED' ||
     (user?.role === 'SPONSOR' && user?.accountStatus === 'APPROVED');
 
-  async function loadSaved() {
+  async function loadSaved(force = false) {
     try {
-      const r = await api.get('/fests/following');
-      const saved = r.data.fests || [];
+      if (force) invalidateLocalCache('fests:following');
+      const saved = await fetchWithCache('fests:following', async () => {
+        const r = await api.get('/fests/following');
+        return r.data.fests || [];
+      });
       setFollowed(saved);
-      writeLocalCache('fests:following', saved);
       if (canSponsor) {
-        const c = await api.get('/connections?as=sponsor');
-        setConnections(c.data.connections || []);
+        const conns = await fetchWithCache('connections:sponsor', async () => {
+          const c = await api.get('/connections?as=sponsor');
+          return c.data.connections || [];
+        });
+        setConnections(conns);
       }
     } catch (e) {
       setError(e.message || 'Could not load your fests.');
@@ -48,19 +58,16 @@ export default function AttendeeDashboard({ user }) {
     if (cached) {
       setAllFests(cached);
       setLoading(false);
+      return undefined;
     }
     const t = setTimeout(() => {
-      if (!cached) setLoading(true);
-      api
-        .get('/fests', { params: { q } })
-        .then((r) => {
-          const list = r.data.fests || [];
-          setAllFests(list);
-          writeLocalCache(key, list);
-        })
-        .catch(() => {
-          if (!cached) setAllFests([]);
-        })
+      setLoading(true);
+      fetchWithCache(key, async () => {
+        const r = await api.get('/fests', { params: { q } });
+        return r.data.fests || [];
+      })
+        .then((list) => setAllFests(list))
+        .catch(() => setAllFests([]))
         .finally(() => setLoading(false));
     }, 180);
     return () => clearTimeout(t);
@@ -70,7 +77,9 @@ export default function AttendeeDashboard({ user }) {
     try {
       setError('');
       await api.delete(`/fests/${festId}/follow`);
-      setFollowed((prev) => prev.filter((f) => f.id !== festId));
+      const next = followed.filter((f) => f.id !== festId);
+      setFollowed(next);
+      writeLocalCache('fests:following', next);
       setNotice('Fest removed from your saved list.');
     } catch (e) {
       setError(e.message || 'Could not unfollow fest.');

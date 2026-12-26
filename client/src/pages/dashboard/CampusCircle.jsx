@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Search, Users } from 'lucide-react';
 import { api } from '../../api';
-import { readLocalCache, writeLocalCache } from '../../lib/cache';
+import { fetchWithCache, readLocalCache } from '../../lib/cache';
 
 export default function CampusCircle() {
   const [q, setQ] = useState('');
@@ -15,19 +15,16 @@ export default function CampusCircle() {
     if (cached) {
       setUsers(cached);
       setLoading(false);
+      return undefined;
     }
     const t = setTimeout(() => {
-      if (!cached) setLoading(true);
-      api
-        .get('/users', { params: { q } })
-        .then((r) => {
-          const list = r.data.users || [];
-          setUsers(list);
-          writeLocalCache(key, list);
-        })
-        .catch(() => {
-          if (!cached) setUsers([]);
-        })
+      setLoading(true);
+      fetchWithCache(key, async () => {
+        const r = await api.get('/users', { params: { q } });
+        return r.data.users || [];
+      })
+        .then((list) => setUsers(list))
+        .catch(() => setUsers([]))
         .finally(() => setLoading(false));
     }, 180);
     return () => clearTimeout(t);
