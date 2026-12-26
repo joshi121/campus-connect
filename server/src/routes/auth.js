@@ -4,7 +4,8 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../lib/prisma.js';
 import { sendOtpEmail } from '../lib/mailer.js';
-import { notifyAdmins, notifyUser } from '../lib/notify.js';
+import { notifyAdmins, notifyUser, runBackground } from '../lib/notify.js';
+import { delCache } from '../lib/cache.js';
 import { requireAuth } from '../middleware/auth.js';
 
 const router = Router();
@@ -20,6 +21,20 @@ const publicUser = ({ id, name, email, role, college, emailVerified, accountStat
   organizer,
   sponsor,
 });
+
+function hashOtp(code) {
+  return crypto
+    .createHmac('sha256', process.env.JWT_SECRET || 'cc-otp-secret')
+    .update(String(code).trim())
+    .digest('hex');
+}
+
+function verifyOtpHash(code, storedHash) {
+  const computed = Buffer.from(hashOtp(code), 'utf8');
+  const stored = Buffer.from(String(storedHash || ''), 'utf8');
+  if (computed.length !== stored.length) return false;
+  return crypto.timingSafeEqual(computed, stored);
+}
 
 function setSession(res, user) {
   const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET, { expiresIn: '15d' });
@@ -48,13 +63,16 @@ router.post('/send-otp', async (req, res) => {
       });
     }
 
-    const exists = await prisma.user.findUnique({ where: { email: normalized } });
+    const exists = await prisma.user.findUnique({
+      where: { email: normalized },
+      select: { id: true },
+    });
     if (exists) {
       return res.status(409).json({ message: 'An account with this email already exists.' });
     }
 
     const code = crypto.randomInt(100000, 1000000).toString();
-    const codeHash = await bcrypt.hash(code, 10);
+    const codeHash = hashOtp(code);
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
     await prisma.emailOtp.upsert({
@@ -97,12 +115,14 @@ router.post('/signup', async (req, res) => {
       });
     }
 
-    const exists = await prisma.user.findUnique({ where: { email: normalized } });
+    const [exists, otpRecord] = await Promise.all([
+      prisma.user.findUnique({ where: { email: normalized }, select: { id: true } }),
+      prisma.emailOtp.findUnique({ where: { email: normalized } }),
+    ]);
+
     if (exists) {
       return res.status(409).json({ message: 'An account with this email already exists.' });
     }
-
-    const otpRecord = await prisma.emailOtp.findUnique({ where: { email: normalized } });
     if (!otpRecord || otpRecord.expiresAt < new Date()) {
       return res.status(400).json({ message: 'Verification code has expired. Please request a new one.' });
     }
@@ -110,8 +130,7 @@ router.post('/signup', async (req, res) => {
       return res.status(429).json({ message: 'Too many invalid attempts. Please request a new code.' });
     }
 
-    const validOtp = await bcrypt.compare(String(otp).trim(), otpRecord.codeHash);
-    if (!validOtp) {
+    if (!verifyOtpHash(otp, otpRecord.codeHash)) {
       await prisma.emailOtp.update({
         where: { email: normalized },
         data: { attempts: { increment: 1 } },
@@ -119,14 +138,17 @@ router.post('/signup', async (req, res) => {
       return res.status(400).json({ message: 'Invalid verification code.' });
     }
 
-    await prisma.emailOtp.delete({ where: { email: normalized } });
-
     const accountStatus = role === 'USER' ? 'APPROVED' : 'PENDING';
+    const [passwordHash] = await Promise.all([
+      bcrypt.hash(password, 10),
+      prisma.emailOtp.delete({ where: { email: normalized } }),
+    ]);
+
     const user = await prisma.user.create({
       data: {
         name: name.trim(),
         email: normalized,
-        passwordHash: await bcrypt.hash(password, 10),
+        passwordHash,
         role,
         college: college || 'MNIT Jaipur',
         emailVerified: true,
@@ -161,22 +183,25 @@ router.post('/signup', async (req, res) => {
       include: { organizer: true, sponsor: true },
     });
 
+    delCache('admin:overview');
     if (role === 'ORGANIZER' || role === 'SPONSOR') {
       const label = role === 'ORGANIZER' ? 'Organizer' : 'Sponsor';
-      await Promise.all([
-        notifyUser(user.id, {
-          title: `${label} request submitted`,
-          body: `We will review your request and once verified by our team we will list you as ${label}.`,
-          type: 'INFO',
-          link: '/dashboard',
-        }),
-        notifyAdmins({
-          title: `New ${label} request`,
-          body: `${user.name} (${user.email}) signed up as ${label} and is waiting for approval.`,
-          type: 'INFO',
-          link: '/dashboard',
-        }),
-      ]);
+      runBackground(
+        Promise.all([
+          notifyUser(user.id, {
+            title: `${label} request submitted`,
+            body: `We will review your request and once verified by our team we will list you as ${label}.`,
+            type: 'INFO',
+            link: '/dashboard',
+          }),
+          notifyAdmins({
+            title: `New ${label} request`,
+            body: `${user.name} (${user.email}) signed up as ${label} and is waiting for approval.`,
+            type: 'INFO',
+            link: '/dashboard',
+          }),
+        ])
+      );
     }
 
     const token = setSession(res, user);
@@ -214,12 +239,8 @@ router.post('/logout', (_req, res) => {
   res.json({ message: 'Signed out.' });
 });
 
-router.get('/me', requireAuth, async (req, res) => {
-  const user = await prisma.user.findUnique({
-    where: { id: req.user.id },
-    include: { organizer: true, sponsor: true },
-  });
-  res.json({ user: publicUser(user) });
+router.get('/me', requireAuth, (req, res) => {
+  res.json({ user: publicUser(req.user) });
 });
 
 export default router;

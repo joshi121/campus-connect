@@ -8,6 +8,8 @@ function getTransporter() {
   if (!SMTP_USER || !SMTP_PASS) return null;
 
   transporter = nodemailer.createTransport({
+    pool: true,
+    maxConnections: 2,
     host: SMTP_HOST || 'smtp.gmail.com',
     port: Number(SMTP_PORT || 587),
     secure: Number(SMTP_PORT) === 465,

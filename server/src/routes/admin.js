@@ -2,45 +2,44 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, allowRoles, invalidateUserCache } from '../middleware/auth.js';
-import { notifyUser } from '../lib/notify.js';
-import { delCache, delCachePrefix } from '../lib/cache.js';
+import { invalidateAdminIdsCache, notifyUser, runBackground } from '../lib/notify.js';
+import { delCache, delCachePrefix, getCache, setCache } from '../lib/cache.js';
 
 const router = Router();
 router.use(requireAuth, allowRoles('ADMIN'));
 
 router.get('/overview', async (_req, res) => {
   try {
-    const [
-      totalUsers,
-      pendingOrganizers,
-      pendingSponsors,
-      pendingFests,
-      approvedOrganizers,
-      approvedSponsors,
-      publishedFests,
-      totalConnections,
-    ] = await Promise.all([
-      prisma.user.count({ where: { role: { not: 'ADMIN' } } }),
-      prisma.organizerProfile.count({ where: { status: 'PENDING' } }),
-      prisma.sponsorProfile.count({ where: { status: 'PENDING' } }),
-      prisma.fest.count({ where: { status: 'PENDING_APPROVAL' } }),
-      prisma.organizerProfile.count({ where: { status: 'APPROVED' } }),
-      prisma.sponsorProfile.count({ where: { status: 'APPROVED' } }),
-      prisma.fest.count({ where: { status: 'PUBLISHED' } }),
-      prisma.connection.count(),
-    ]);
+    const cached = getCache('admin:overview');
+    if (cached) return res.json(cached);
 
-    res.json({
+    const [row] = await prisma.$queryRaw`
+      SELECT
+        (SELECT COUNT(*)::int FROM "User" WHERE role <> 'ADMIN') AS "totalUsers",
+        (
+          (SELECT COUNT(*)::int FROM "OrganizerProfile" WHERE status = 'PENDING') +
+          (SELECT COUNT(*)::int FROM "SponsorProfile" WHERE status = 'PENDING')
+        ) AS "pendingApprovals",
+        (SELECT COUNT(*)::int FROM "Fest" WHERE status = 'PENDING_APPROVAL') AS "pendingFests",
+        (SELECT COUNT(*)::int FROM "OrganizerProfile" WHERE status = 'APPROVED') AS "approvedOrganizers",
+        (SELECT COUNT(*)::int FROM "SponsorProfile" WHERE status = 'APPROVED') AS "approvedSponsors",
+        (SELECT COUNT(*)::int FROM "Fest" WHERE status = 'PUBLISHED') AS "publishedFests",
+        (SELECT COUNT(*)::int FROM "Connection") AS "totalConnections"
+    `;
+
+    const payload = {
       stats: {
-        totalUsers,
-        pendingApprovals: pendingOrganizers + pendingSponsors,
-        pendingFests,
-        approvedOrganizers,
-        approvedSponsors,
-        publishedFests,
-        totalConnections,
+        totalUsers: Number(row?.totalUsers || 0),
+        pendingApprovals: Number(row?.pendingApprovals || 0),
+        pendingFests: Number(row?.pendingFests || 0),
+        approvedOrganizers: Number(row?.approvedOrganizers || 0),
+        approvedSponsors: Number(row?.approvedSponsors || 0),
+        publishedFests: Number(row?.publishedFests || 0),
+        totalConnections: Number(row?.totalConnections || 0),
       },
-    });
+    };
+    setCache('admin:overview', payload, 15_000);
+    res.json(payload);
   } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Could not load admin overview.' });
@@ -147,22 +146,16 @@ router.patch('/requests/:type/:id', async (req, res) => {
     const status = action === 'APPROVE' ? 'APPROVED' : 'REJECTED';
     const rejectionReason = action === 'REJECT' ? (reason || '').trim() || null : null;
 
-    let updated;
-    if (type === 'ORGANIZER') {
-      const existing = await prisma.organizerProfile.findUnique({ where: { id: req.params.id } });
-      if (!existing) return res.status(404).json({ message: 'Organizer request not found.' });
-      updated = await prisma.organizerProfile.update({
-        where: { id: existing.id },
-        data: { status, rejectionReason },
-      });
-    } else {
-      const existing = await prisma.sponsorProfile.findUnique({ where: { id: req.params.id } });
-      if (!existing) return res.status(404).json({ message: 'Sponsor request not found.' });
-      updated = await prisma.sponsorProfile.update({
-        where: { id: existing.id },
-        data: { status, rejectionReason },
-      });
-    }
+    const updated =
+      type === 'ORGANIZER'
+        ? await prisma.organizerProfile.update({
+            where: { id: req.params.id },
+            data: { status, rejectionReason },
+          })
+        : await prisma.sponsorProfile.update({
+            where: { id: req.params.id },
+            data: { status, rejectionReason },
+          });
 
     if (status === 'APPROVED') {
       await prisma.user.update({
@@ -173,19 +166,27 @@ router.patch('/requests/:type/:id', async (req, res) => {
 
     const label = type === 'ORGANIZER' ? 'Organizer' : 'Sponsor';
     invalidateUserCache(updated.userId);
+    delCache('admin:overview');
     if (type === 'SPONSOR') delCache('sponsors:approved');
-    await notifyUser(updated.userId, {
-      title: status === 'APPROVED' ? `${label} account approved` : `${label} request not approved`,
-      body:
-        status === 'APPROVED'
-          ? `Your ${label} verification is approved! Your ${label} dashboard is now unlocked.`
-          : rejectionReason || `Your ${label} request was not approved by the admin team.`,
-      type: status === 'APPROVED' ? 'SUCCESS' : 'WARNING',
-      link: '/dashboard',
-    });
+    delCachePrefix('users:dir:');
+
+    runBackground(
+      notifyUser(updated.userId, {
+        title: status === 'APPROVED' ? `${label} account approved` : `${label} request not approved`,
+        body:
+          status === 'APPROVED'
+            ? `Your ${label} verification is approved! Your ${label} dashboard is now unlocked.`
+            : rejectionReason || `Your ${label} request was not approved by the admin team.`,
+        type: status === 'APPROVED' ? 'SUCCESS' : 'WARNING',
+        link: '/dashboard',
+      })
+    );
 
     res.json({ request: updated });
   } catch (e) {
+    if (e.code === 'P2025') {
+      return res.status(404).json({ message: 'Account request not found.' });
+    }
     console.error(e);
     res.status(500).json({ message: 'Could not update request.' });
   }
@@ -218,30 +219,34 @@ router.patch('/fests/:id', async (req, res) => {
     if (!['APPROVE', 'REJECT'].includes(action)) {
       return res.status(400).json({ message: 'Action must be APPROVE or REJECT.' });
     }
-    const existing = await prisma.fest.findUnique({ where: { id: req.params.id } });
-    if (!existing) return res.status(404).json({ message: 'Fest not found.' });
 
     const status = action === 'APPROVE' ? 'PUBLISHED' : 'REJECTED';
     const rejectionReason = action === 'REJECT' ? (reason || '').trim() || null : null;
 
     const fest = await prisma.fest.update({
-      where: { id: existing.id },
+      where: { id: req.params.id },
       data: { status, rejectionReason },
     });
     delCachePrefix('fests:');
+    delCache('admin:overview');
 
-    await notifyUser(existing.organizerId, {
-      title: status === 'PUBLISHED' ? `Fest approved: ${fest.name}` : `Fest not approved: ${fest.name}`,
-      body:
-        status === 'PUBLISHED'
-          ? `${fest.name} is now live in Explore Fests and visible to sponsors and attendees.`
-          : rejectionReason || `${fest.name} was not approved by the admin team.`,
-      type: status === 'PUBLISHED' ? 'SUCCESS' : 'WARNING',
-      link: status === 'PUBLISHED' ? `/fest/${fest.slug}` : '/dashboard',
-    });
+    runBackground(
+      notifyUser(fest.organizerId, {
+        title: status === 'PUBLISHED' ? `Fest approved: ${fest.name}` : `Fest not approved: ${fest.name}`,
+        body:
+          status === 'PUBLISHED'
+            ? `${fest.name} is now live in Explore Fests and visible to sponsors and attendees.`
+            : rejectionReason || `${fest.name} was not approved by the admin team.`,
+        type: status === 'PUBLISHED' ? 'SUCCESS' : 'WARNING',
+        link: status === 'PUBLISHED' ? `/fest/${fest.slug}` : '/dashboard',
+      })
+    );
 
     res.json({ fest });
   } catch (e) {
+    if (e.code === 'P2025') {
+      return res.status(404).json({ message: 'Fest not found.' });
+    }
     console.error(e);
     res.status(500).json({ message: 'Could not update fest status.' });
   }
@@ -249,12 +254,14 @@ router.patch('/fests/:id', async (req, res) => {
 
 router.delete('/fests/:id', async (req, res) => {
   try {
-    const existing = await prisma.fest.findUnique({ where: { id: req.params.id } });
-    if (!existing) return res.status(404).json({ message: 'Fest not found.' });
-    await prisma.fest.delete({ where: { id: existing.id } });
+    await prisma.fest.delete({ where: { id: req.params.id } });
     delCachePrefix('fests:');
-    res.json({ deleted: true, id: existing.id });
+    delCache('admin:overview');
+    res.json({ deleted: true, id: req.params.id });
   } catch (e) {
+    if (e.code === 'P2025') {
+      return res.status(404).json({ message: 'Fest not found.' });
+    }
     console.error(e);
     res.status(500).json({ message: 'Could not delete fest.' });
   }
@@ -294,6 +301,7 @@ router.get('/sponsors', async (req, res) => {
         user: { select: { id: true, name: true, email: true } },
       },
       orderBy: { updatedAt: 'desc' },
+      take: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
     });
 
     res.json({
@@ -310,13 +318,11 @@ router.get('/sponsors', async (req, res) => {
 
 router.delete('/sponsors/:id', async (req, res) => {
   try {
-    const existing = await prisma.sponsorProfile.findUnique({
+    const existing = await prisma.sponsorProfile.delete({
       where: { id: req.params.id },
-      include: { user: { select: { id: true, role: true } } },
+      select: { id: true, userId: true, user: { select: { id: true, role: true } } },
     });
-    if (!existing) return res.status(404).json({ message: 'Sponsor profile not found.' });
 
-    await prisma.sponsorProfile.delete({ where: { id: existing.id } });
     if (existing.user?.role === 'SPONSOR') {
       await prisma.user.update({
         where: { id: existing.user.id },
@@ -325,9 +331,14 @@ router.delete('/sponsors/:id', async (req, res) => {
     }
     invalidateUserCache(existing.userId);
     delCache('sponsors:approved');
+    delCache('admin:overview');
+    delCachePrefix('users:dir:');
 
     res.json({ deleted: true, id: existing.id });
   } catch (e) {
+    if (e.code === 'P2025') {
+      return res.status(404).json({ message: 'Sponsor profile not found.' });
+    }
     console.error(e);
     res.status(500).json({ message: 'Could not delete sponsor profile.' });
   }
@@ -367,6 +378,7 @@ router.get('/users', async (req, res) => {
         _count: { select: { fests: true, sentConnections: true } },
       },
       orderBy: { createdAt: 'desc' },
+      take: Math.min(200, Math.max(1, Number(req.query.limit) || 100)),
     });
 
     res.json({ users });
@@ -401,7 +413,10 @@ router.post('/users', async (req, res) => {
     }
 
     const normalized = email.trim().toLowerCase();
-    const exists = await prisma.user.findUnique({ where: { email: normalized } });
+    const exists = await prisma.user.findUnique({
+      where: { email: normalized },
+      select: { id: true },
+    });
     if (exists) {
       return res.status(409).json({ message: 'An account with this email already exists.' });
     }
@@ -410,7 +425,7 @@ router.post('/users', async (req, res) => {
       data: {
         name: name.trim(),
         email: normalized,
-        passwordHash: await bcrypt.hash(password, 12),
+        passwordHash: await bcrypt.hash(password, 10),
         role,
         college: (college || 'MNIT Jaipur').trim(),
         emailVerified: true,
@@ -450,6 +465,11 @@ router.post('/users', async (req, res) => {
       },
     });
 
+    delCache('admin:overview');
+    delCachePrefix('users:dir:');
+    if (role === 'SPONSOR') delCache('sponsors:approved');
+    if (role === 'ADMIN') invalidateAdminIdsCache();
+
     res.status(201).json({ user });
   } catch (e) {
     console.error(e);
@@ -462,16 +482,21 @@ router.delete('/users/:id', async (req, res) => {
     if (req.params.id === req.user.id) {
       return res.status(400).json({ message: 'You cannot delete your own active admin account.' });
     }
-    const target = await prisma.user.findUnique({ where: { id: req.params.id } });
-    if (!target) {
+    const deleted = await prisma.user.delete({
+      where: { id: req.params.id },
+      select: { id: true, role: true },
+    });
+    invalidateUserCache(deleted.id);
+    delCache('admin:overview');
+    delCachePrefix('fests:');
+    delCachePrefix('users:dir:');
+    delCache('sponsors:approved');
+    if (deleted.role === 'ADMIN') invalidateAdminIdsCache();
+    res.json({ deleted: true, id: deleted.id });
+  } catch (e) {
+    if (e.code === 'P2025') {
       return res.status(404).json({ message: 'User not found.' });
     }
-    await prisma.user.delete({ where: { id: target.id } });
-    invalidateUserCache(target.id);
-    delCachePrefix('fests:');
-    delCache('sponsors:approved');
-    res.json({ deleted: true, id: target.id });
-  } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Could not delete user.' });
   }

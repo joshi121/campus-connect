@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { prisma } from '../lib/prisma.js';
 import { requireAuth, requireOrganizer } from '../middleware/auth.js';
-import { notifyAdmins, notifyUser } from '../lib/notify.js';
+import { notifyAdmins, notifyUser, notifyUsers, runBackground } from '../lib/notify.js';
 import { getCache, setCache, delCache, delCachePrefix } from '../lib/cache.js';
 
 const router = Router();
@@ -23,9 +23,32 @@ function cleanTiers(tiers) {
     }));
 }
 
+const festCardSelect = {
+  id: true,
+  name: true,
+  slug: true,
+  college: true,
+  affiliationType: true,
+  category: true,
+  venue: true,
+  expectedFootfall: true,
+  description: true,
+  city: true,
+  startDate: true,
+  endDate: true,
+  logoUrl: true,
+  posterUrl: true,
+  sponsorshipTiers: true,
+  organizerId: true,
+  _count: { select: { events: true, followers: true } },
+  organizer: { select: { name: true } },
+};
+
 router.get('/', async (req, res) => {
   const { q } = req.query;
-  const cacheKey = `fests:list:${(q || '').trim().toLowerCase()}`;
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 60));
+  const cacheKey = `fests:list:${limit}:${(q || '').trim().toLowerCase()}`;
+  res.set('Cache-Control', 'public, max-age=30');
   const cached = getCache(cacheKey);
   if (cached) return res.json(cached);
 
@@ -44,11 +67,9 @@ router.get('/', async (req, res) => {
           }
         : {}),
     },
-    include: {
-      _count: { select: { events: true, followers: true } },
-      organizer: { select: { name: true } },
-    },
+    select: festCardSelect,
     orderBy: { createdAt: 'desc' },
+    take: limit,
   });
   const payload = { fests };
   setCache(cacheKey, payload, 60_000);
@@ -57,6 +78,7 @@ router.get('/', async (req, res) => {
 
 router.get('/upcoming', async (_req, res) => {
   try {
+    res.set('Cache-Control', 'public, max-age=30');
     const cached = getCache('fests:upcoming');
     if (cached) return res.json(cached);
 
@@ -70,10 +92,7 @@ router.get('/upcoming', async (_req, res) => {
           status: 'PUBLISHED',
           startDate: { gte: startOfToday, lte: in30Days },
         },
-        include: {
-          _count: { select: { events: true, followers: true } },
-          organizer: { select: { name: true } },
-        },
+        select: festCardSelect,
         orderBy: { startDate: 'asc' },
       }),
       prisma.event.findMany({
@@ -115,9 +134,8 @@ router.get('/following', requireAuth, async (req, res) => {
     where: { userId: req.user.id, fest: { status: 'PUBLISHED' } },
     include: {
       fest: {
-        include: {
-          _count: { select: { events: true, followers: true } },
-          organizer: { select: { name: true } },
+        select: {
+          ...festCardSelect,
           announcements: { orderBy: { createdAt: 'desc' }, take: 3 },
         },
       },
@@ -154,24 +172,29 @@ router.post('/', requireAuth, requireOrganizer, async (req, res) => {
       return res.status(400).json({ message: 'Fest name and description are required.' });
     }
 
-    const duplicatePending = await prisma.fest.findFirst({
-      where: {
-        organizerId: req.user.id,
-        name: { equals: name.trim(), mode: 'insensitive' },
-        status: 'PENDING_APPROVAL',
-      },
-    });
+    let slug = slugify(name);
+    const [duplicatePending, existingSlug] = await Promise.all([
+      prisma.fest.findFirst({
+        where: {
+          organizerId: req.user.id,
+          name: { equals: name.trim(), mode: 'insensitive' },
+          status: 'PENDING_APPROVAL',
+        },
+        select: { id: true },
+      }),
+      prisma.fest.findUnique({ where: { slug }, select: { id: true } }),
+    ]);
+
     if (duplicatePending) {
       return res.status(409).json({
         message: 'This fest is already submitted and pending admin approval.',
       });
     }
-
-    let slug = slugify(name);
-    if (await prisma.fest.findUnique({ where: { slug } })) {
+    if (existingSlug) {
       slug += `-${Date.now().toString().slice(-5)}`;
     }
 
+    const mediaCover = logoUrl || posterUrl || null;
     const fest = await prisma.fest.create({
       data: {
         name: name.trim(),
@@ -188,8 +211,8 @@ router.post('/', requireAuth, requireOrganizer, async (req, res) => {
         city: (city || 'Jaipur').trim(),
         startDate: startDate ? new Date(startDate) : null,
         endDate: endDate ? new Date(endDate) : null,
-        logoUrl: logoUrl || posterUrl || null,
-        posterUrl: posterUrl || logoUrl || null,
+        logoUrl: mediaCover,
+        posterUrl: posterUrl || mediaCover,
         promoVideoUrl: promoVideoUrl || null,
         brochureUrl: brochureUrl || null,
         galleryUrls: Array.isArray(galleryUrls) ? galleryUrls.filter(Boolean) : [],
@@ -199,20 +222,23 @@ router.post('/', requireAuth, requireOrganizer, async (req, res) => {
       },
     });
 
-    await Promise.all([
-      notifyUser(req.user.id, {
-        title: `Fest submitted: ${fest.name}`,
-        body: 'Your fest details are under admin review. Once approved, it will appear in Explore Fests.',
-        type: 'INFO',
-        link: '/dashboard',
-      }),
-      notifyAdmins({
-        title: `New fest pending approval: ${fest.name}`,
-        body: `${req.user.name} submitted ${fest.name} (${fest.category || 'Fest'}, footfall: ${fest.expectedFootfall || 'N/A'}) for review.`,
-        type: 'INFO',
-        link: '/dashboard',
-      }),
-    ]);
+    delCache('admin:overview');
+    runBackground(
+      Promise.all([
+        notifyUser(req.user.id, {
+          title: `Fest submitted: ${fest.name}`,
+          body: 'Your fest details are under admin review. Once approved, it will appear in Explore Fests.',
+          type: 'INFO',
+          link: '/dashboard',
+        }),
+        notifyAdmins({
+          title: `New fest pending approval: ${fest.name}`,
+          body: `${req.user.name} submitted ${fest.name} (${fest.category || 'Fest'}, footfall: ${fest.expectedFootfall || 'N/A'}) for review.`,
+          type: 'INFO',
+          link: '/dashboard',
+        }),
+      ])
+    );
 
     res.status(201).json({ fest });
   } catch (e) {
@@ -222,6 +248,11 @@ router.post('/', requireAuth, requireOrganizer, async (req, res) => {
 });
 
 router.get('/:slug', async (req, res) => {
+  const cacheKey = `fests:slug:${req.params.slug}`;
+  res.set('Cache-Control', 'public, max-age=30');
+  const cached = getCache(cacheKey);
+  if (cached) return res.json(cached);
+
   const fest = await prisma.fest.findUnique({
     where: { slug: req.params.slug },
     include: {
@@ -231,14 +262,20 @@ router.get('/:slug', async (req, res) => {
       _count: { select: { followers: true } },
     },
   });
-  if (!fest || (fest.status !== 'PUBLISHED' && fest.organizerId !== req.user?.id)) {
+  if (!fest || fest.status !== 'PUBLISHED') {
     return res.status(404).json({ message: 'Fest not found.' });
   }
-  res.json({ fest });
+
+  const payload = { fest };
+  setCache(cacheKey, payload, 60_000);
+  res.json(payload);
 });
 
 router.patch('/:id', requireAuth, requireOrganizer, async (req, res) => {
-  const current = await prisma.fest.findUnique({ where: { id: req.params.id } });
+  const current = await prisma.fest.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, organizerId: true },
+  });
   if (!current || current.organizerId !== req.user.id) {
     return res.status(404).json({ message: 'Fest not found.' });
   }
@@ -278,30 +315,38 @@ router.patch('/:id', requireAuth, requireOrganizer, async (req, res) => {
 
   const fest = await prisma.fest.update({ where: { id: current.id }, data });
   delCachePrefix('fests:');
+  delCache('admin:overview');
   if (req.body.status === 'PENDING_APPROVAL') {
-    await notifyAdmins({
-      title: `Fest submitted for review: ${fest.name}`,
-      body: `${req.user.name} submitted ${fest.name} for admin approval.`,
-      type: 'INFO',
-      link: '/dashboard',
-    });
+    runBackground(
+      notifyAdmins({
+        title: `Fest submitted for review: ${fest.name}`,
+        body: `${req.user.name} submitted ${fest.name} for admin approval.`,
+        type: 'INFO',
+        link: '/dashboard',
+      })
+    );
   }
   res.json({ fest });
 });
 
 router.delete('/:id', requireAuth, requireOrganizer, async (req, res) => {
-  const current = await prisma.fest.findUnique({ where: { id: req.params.id } });
+  const current = await prisma.fest.findUnique({
+    where: { id: req.params.id },
+    select: { id: true, organizerId: true },
+  });
   if (!current || current.organizerId !== req.user.id) {
     return res.status(404).json({ message: 'Fest not found.' });
   }
   await prisma.fest.delete({ where: { id: current.id } });
   delCachePrefix('fests:');
+  delCache('admin:overview');
   res.json({ deleted: true, id: current.id });
 });
 
 router.post('/:id/events', requireAuth, requireOrganizer, async (req, res) => {
   const fest = await prisma.fest.findFirst({
     where: { id: req.params.id, organizerId: req.user.id },
+    select: { id: true, slug: true },
   });
   if (!fest) return res.status(404).json({ message: 'Fest not found.' });
   const { name, description, category, venue, startsAt, performers = [], passInfo } = req.body;
@@ -318,12 +363,15 @@ router.post('/:id/events', requireAuth, requireOrganizer, async (req, res) => {
       passInfo,
     },
   });
+  delCache(`fests:slug:${fest.slug}`);
+  delCache('fests:upcoming');
   res.status(201).json({ event });
 });
 
 router.post('/:id/announcements', requireAuth, requireOrganizer, async (req, res) => {
   const fest = await prisma.fest.findFirst({
     where: { id: req.params.id, organizerId: req.user.id },
+    select: { id: true, name: true, slug: true },
   });
   if (!fest) return res.status(404).json({ message: 'Fest not found.' });
   const { title, body } = req.body;
@@ -333,19 +381,22 @@ router.post('/:id/announcements', requireAuth, requireOrganizer, async (req, res
   const announcement = await prisma.announcement.create({
     data: { festId: fest.id, title, body },
   });
-  const followers = await prisma.festFollower.findMany({
-    where: { festId: fest.id },
-    select: { userId: true },
-  });
-  await Promise.all(
-    followers.map((f) =>
-      notifyUser(f.userId, {
-        title: `${fest.name}: ${title}`,
-        body,
-        type: 'INFO',
-        link: `/fest/${fest.slug}`,
-      })
-    )
+  delCache(`fests:slug:${fest.slug}`);
+
+  runBackground(
+    prisma.festFollower
+      .findMany({ where: { festId: fest.id }, select: { userId: true } })
+      .then((followers) =>
+        notifyUsers(
+          followers.map((f) => f.userId),
+          {
+            title: `${fest.name}: ${title}`,
+            body,
+            type: 'INFO',
+            link: `/fest/${fest.slug}`,
+          }
+        )
+      )
   );
   res.status(201).json({ announcement });
 });
@@ -354,7 +405,6 @@ router.post('/:id/follow', requireAuth, async (req, res) => {
   try {
     await prisma.festFollower.create({ data: { festId: req.params.id, userId: req.user.id } });
     delCache(`fests:following:${req.user.id}`);
-    delCachePrefix('fests:');
     res.json({ following: true });
   } catch {
     res.status(409).json({ message: 'You already follow this fest.' });
@@ -366,7 +416,6 @@ router.delete('/:id/follow', requireAuth, async (req, res) => {
     where: { festId: req.params.id, userId: req.user.id },
   });
   delCache(`fests:following:${req.user.id}`);
-  delCachePrefix('fests:');
   res.json({ following: false });
 });
 

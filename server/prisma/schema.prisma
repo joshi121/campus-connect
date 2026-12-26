@@ -48,6 +48,7 @@ model User {
   sentConnections     Connection[]      @relation("SponsorConnections")
   receivedConnections Connection[]      @relation("OrganizerConnections")
   notifications       Notification[]
+  @@index([role, accountStatus, createdAt])
 }
 
 model OrganizerProfile {
@@ -61,6 +62,7 @@ model OrganizerProfile {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @default(now()) @updatedAt
   user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([status, updatedAt])
 }
 model SponsorProfile {
   id                  String        @id @default(cuid())
@@ -80,6 +82,7 @@ model SponsorProfile {
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @default(now()) @updatedAt
   user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@index([status, updatedAt])
 }
 model Fest {
   id               String     @id @default(cuid())
@@ -111,6 +114,8 @@ model Fest {
   followers FestFollower[]
   connections Connection[]
   @@index([status, startDate])
+  @@index([status, createdAt])
+  @@index([organizerId])
 }
 model Event {
   id String @id @default(cuid())
@@ -124,6 +129,7 @@ model Event {
   passInfo String?
   fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
   createdAt DateTime @default(now())
+  @@index([startsAt])
 }
 model Announcement {
   id String @id @default(cuid())
@@ -140,6 +146,7 @@ model FestFollower {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   fest Fest @relation(fields: [festId], references: [id], onDelete: Cascade)
   @@id([userId, festId])
+  @@index([festId])
 }
 model Connection {
   id String @id @default(cuid())
@@ -155,6 +162,8 @@ model Connection {
   organizer User @relation("OrganizerConnections", fields: [organizerId], references: [id], onDelete: Cascade)
   @@unique([festId, sponsorId])
   @@index([organizerId, status])
+  @@index([organizerId, createdAt])
+  @@index([sponsorId, createdAt])
 }
 
 model EmailOtp {

@@ -12,16 +12,25 @@ router.get('/', async (req, res) => {
     const cached = getCache(key);
     if (cached) return res.json(cached);
 
-    const [notifications, unreadCount] = await Promise.all([
-      prisma.notification.findMany({
-        where: { userId: req.user.id },
-        orderBy: { createdAt: 'desc' },
-        take: 30,
-      }),
-      prisma.notification.count({
-        where: { userId: req.user.id, read: false },
-      }),
-    ]);
+    const rows = await prisma.$queryRaw`
+      SELECT
+        id,
+        "userId",
+        title,
+        body,
+        type,
+        read,
+        link,
+        "createdAt",
+        (SELECT COUNT(*)::int FROM "Notification" WHERE "userId" = ${req.user.id} AND read = false) AS "unreadCount"
+      FROM "Notification"
+      WHERE "userId" = ${req.user.id}
+      ORDER BY "createdAt" DESC
+      LIMIT 30
+    `;
+
+    const unreadCount = rows.length ? Number(rows[0].unreadCount || 0) : 0;
+    const notifications = rows.map(({ unreadCount: _u, ...n }) => n);
 
     const payload = { notifications, unreadCount };
     setCache(key, payload, 20_000);

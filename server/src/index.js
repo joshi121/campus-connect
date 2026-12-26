@@ -33,8 +33,18 @@ app.use(
 );
 app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
-app.use(morgan('dev'));
-app.use('/uploads', express.static(path.resolve('uploads')));
+app.use(
+  morgan(process.env.NODE_ENV === 'production' ? 'tiny' : 'dev', {
+    skip: (req) => req.path === '/api/health',
+  })
+);
+app.use(
+  '/uploads',
+  express.static(path.resolve('uploads'), {
+    maxAge: '7d',
+    immutable: true,
+  })
+);
 
 app.get('/api/health', (_req, res) =>
   res.json({ status: 'ok', service: 'CampusConnect API' })

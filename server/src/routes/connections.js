@@ -7,7 +7,7 @@ import {
   isApprovedOrganizer,
   isApprovedSponsor,
 } from '../middleware/auth.js';
-import { notifyUser } from '../lib/notify.js';
+import { notifyUser, runBackground } from '../lib/notify.js';
 
 const router = Router();
 
@@ -36,7 +36,13 @@ router.get('/', requireAuth, async (req, res) => {
     where,
     include: {
       fest: { select: { id: true, name: true, slug: true, college: true } },
-      sponsor: { select: { name: true, email: true, sponsor: true } },
+      sponsor: {
+        select: {
+          name: true,
+          email: true,
+          sponsor: { select: { companyName: true, industry: true, phone: true, website: true } },
+        },
+      },
       organizer: { select: { name: true, email: true } },
     },
     orderBy: { createdAt: 'desc' },
@@ -48,7 +54,10 @@ router.get('/', requireAuth, async (req, res) => {
 router.post('/', requireAuth, requireSponsor, async (req, res) => {
   try {
     const { festId, message } = req.body;
-    const fest = await prisma.fest.findFirst({ where: { id: festId, status: 'PUBLISHED' } });
+    const fest = await prisma.fest.findFirst({
+      where: { id: festId, status: 'PUBLISHED' },
+      select: { id: true, name: true, organizerId: true },
+    });
     if (!fest) return res.status(404).json({ message: 'Published fest not found.' });
     if (fest.organizerId === req.user.id) {
       return res.status(400).json({ message: 'You cannot request a connection with your own fest.' });
@@ -59,12 +68,14 @@ router.post('/', requireAuth, requireSponsor, async (req, res) => {
     });
 
     const company = req.user.sponsor?.companyName || req.user.name;
-    await notifyUser(fest.organizerId, {
-      title: `New sponsor pitch for ${fest.name}`,
-      body: `${company} sent a sponsorship connection request.`,
-      type: 'INFO',
-      link: '/dashboard',
-    });
+    runBackground(
+      notifyUser(fest.organizerId, {
+        title: `New sponsor pitch for ${fest.name}`,
+        body: `${company} sent a sponsorship connection request.`,
+        type: 'INFO',
+        link: '/dashboard',
+      })
+    );
 
     res.status(201).json({ connection });
   } catch (e) {
@@ -83,7 +94,7 @@ router.patch('/:id', requireAuth, requireOrganizer, async (req, res) => {
   }
   const connection = await prisma.connection.findFirst({
     where: { id: req.params.id, organizerId: req.user.id },
-    include: { fest: { select: { name: true } } },
+    select: { id: true, sponsorId: true, fest: { select: { name: true } } },
   });
   if (!connection) return res.status(404).json({ message: 'Request not found.' });
 
@@ -92,15 +103,17 @@ router.patch('/:id', requireAuth, requireOrganizer, async (req, res) => {
     data: { status },
   });
 
-  await notifyUser(connection.sponsorId, {
-    title: `Pitch ${status.toLowerCase()} for ${connection.fest.name}`,
-    body:
-      status === 'ACCEPTED'
-        ? `The organizer accepted your sponsorship pitch for ${connection.fest.name}. Contact details are now unlocked.`
-        : `Your sponsorship pitch for ${connection.fest.name} was declined.`,
-    type: status === 'ACCEPTED' ? 'SUCCESS' : 'WARNING',
-    link: '/dashboard',
-  });
+  runBackground(
+    notifyUser(connection.sponsorId, {
+      title: `Pitch ${status.toLowerCase()} for ${connection.fest.name}`,
+      body:
+        status === 'ACCEPTED'
+          ? `The organizer accepted your sponsorship pitch for ${connection.fest.name}. Contact details are now unlocked.`
+          : `Your sponsorship pitch for ${connection.fest.name} was declined.`,
+      type: status === 'ACCEPTED' ? 'SUCCESS' : 'WARNING',
+      link: '/dashboard',
+    })
+  );
 
   res.json({ connection: updated });
 });

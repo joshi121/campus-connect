@@ -40,11 +40,11 @@ export async function requireAuth(req, res, next) {
           emailVerified: true,
           accountStatus: true,
           rejectionReason: true,
-          organizer: { select: { id: true, status: true, committeeName: true } },
-          sponsor: { select: { id: true, status: true, companyName: true } },
+          organizer: true,
+          sponsor: true,
         },
       });
-      if (user) setCache(cacheKey, user, 15_000);
+      if (user) setCache(cacheKey, user, 30_000);
     }
     if (!user) return res.status(401).json({ message: 'Account not found.' });
     req.user = user;
@@ -58,16 +58,6 @@ export const allowRoles = (...roles) => (req, res, next) =>
   roles.includes(req.user.role)
     ? next()
     : res.status(403).json({ message: 'You do not have permission to do that.' });
-
-export const requireApproved = (req, res, next) =>
-  req.user.accountStatus === 'APPROVED'
-    ? next()
-    : res.status(403).json({
-        message:
-          req.user.accountStatus === 'REJECTED'
-            ? 'Your account application was not approved.'
-            : 'Your account is pending admin verification.',
-      });
 
 export const requireOrganizer = (req, res, next) =>
   isApprovedOrganizer(req.user)
